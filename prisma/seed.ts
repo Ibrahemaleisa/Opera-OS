@@ -132,11 +132,12 @@ async function main() {
   // digital invitations: approval-gated, sent through the SIMULATION provider only
   const draft = await withTenant({ orgId: owner.orgId }, (tx) => tx.invitationCampaign.findFirstOrThrow({ where: { projectId: conf.id, type: "DIGITAL" } }));
   const recipients = await withTenant({ orgId: owner.orgId }, (tx) => tx.recipient.findMany({ where: { projectId: conf.id }, select: { id: true } }));
-  const campaign = await saveDigitalCampaign(pm.ctx, { id: draft.id, projectId: conf.id, name: draft.name, channel: "SMS", bodyTemplate: "{{honorific}} {{name}}\nيسرنا دعوتكم لحضور {{event_name}} بتاريخ {{event_date}}.\nللتأكيد: {{rsvp_link}}", rsvpEnabled: true, qrEnabled: true });
+  const campaign = await saveDigitalCampaign(pm.ctx, { id: draft.id, version: draft.version, projectId: conf.id, name: draft.name, channel: "SMS", bodyTemplate: "{{honorific}} {{name}}\nيسرنا دعوتكم لحضور {{event_name}} بتاريخ {{event_date}}.\nللتأكيد: {{rsvp_link}}", rsvpEnabled: true, qrEnabled: true });
   await addAudience(pm.ctx, { campaignId: campaign.id, recipientIds: recipients.map((r) => r.id) });
-  const campaignApproval = await requestCampaignApproval(pm.ctx, campaign.id);
+  const cver = async () => (await withTenant({ orgId: owner.orgId }, (tx) => tx.invitationCampaign.findUniqueOrThrow({ where: { id: campaign.id } }))).version;
+  const campaignApproval = await requestCampaignApproval(pm.ctx, campaign.id, await cver());
   await decideApproval(director.ctx, { approvalId: campaignApproval.id, decision: "APPROVED", comment: "معتمد — وضع المحاكاة" });
-  await launchCampaign(pm.ctx, campaign.id);
+  await launchCampaign(pm.ctx, campaign.id, await cver());
   const jobs = await withTenant({ orgId: owner.orgId }, (tx) => tx.messageJob.findMany({ where: { invitation: { campaignId: campaign.id }, status: "SENT" }, take: 12 }));
   for (const [i, j] of jobs.entries()) {
     const token = /\/rsvp\/([A-Za-z0-9_-]+)/.exec(j.body)?.[1];
@@ -167,8 +168,8 @@ async function main() {
   await saveZone(pm.ctx, { eventId: event.id, name: "المنطقة العامة", capacity: 300 });
   const vips = await withTenant({ orgId: owner.orgId }, (tx) => tx.guest.findMany({ where: { projectId: conf.id, protocolLevel: { lte: 2 } }, take: 6 }));
   for (const [i, g] of vips.entries()) {
-    await assignSeat(pm.ctx, { guestId: g.id, seatZoneId: front.id, seatLabel: `A${i + 1}` });
-    if (i < 2) await setAttendance(pm.ctx, { guestId: g.id, attendance: "CONFIRMED" });
+    await assignSeat(pm.ctx, { guestId: g.id, seatZoneId: front.id, seatLabel: `A${i + 1}`, version: g.version });
+    if (i < 2) await setAttendance(pm.ctx, { guestId: g.id, attendance: "CONFIRMED", version: (await withTenant({ orgId: owner.orgId }, (tx) => tx.guest.findUniqueOrThrow({ where: { id: g.id } }))).version });
   }
 
   // client interaction
@@ -184,14 +185,14 @@ async function main() {
   await upsertProjectMember(pm.ctx, { projectId: expo.id, userId: clientUser.userId, role: "CLIENT_APPROVER", canViewFinance: false, canViewVip: false, canExport: false, canApprove: false, workstreamIds: [] });
   await setContractValue(owner, { projectId: expo.id, contractValue: 560000 });
   const booth = await withTenant({ orgId: owner.orgId }, (tx) => tx.booth.findFirstOrThrow({ where: { projectId: expo.id } }));
-  await saveBooth(pm.ctx, { id: booth.id, projectId: expo.id, name: booth.name, kind: "BOOTH", exhibition: "معرض الابتكار (تجريبي)", hall: "Hall 3", standNumber: "3-B12", widthM: 12, depthM: 8, heightM: 5, permitStatus: "SUBMITTED", brief: "جناح مفتوح من ثلاث جهات مع منطقة ضيافة ومسرح عروض صغير." });
+  await saveBooth(pm.ctx, { id: booth.id, version: booth.version, projectId: expo.id, name: booth.name, kind: "BOOTH", exhibition: "معرض الابتكار (تجريبي)", hall: "Hall 3", standNumber: "3-B12", widthM: 12, depthM: 8, heightM: 5, permitStatus: "SUBMITTED", brief: "جناح مفتوح من ثلاث جهات مع منطقة ضيافة ومسرح عروض صغير." });
   const rev = await createRevision(pm.ctx, { boothId: booth.id, title: "المفهوم الأولي", notes: "واجهة خشبية مع إضاءة خطية" });
   await evidence(pm.ctx, expo.id, "REVISION", rev.id, "concept-r1.png");
   const revApproval = await submitRevision(pm.ctx, { revisionId: rev.id, approverType: "INTERNAL" });
   await decideApproval(director.ctx, { approvalId: revApproval.id, decision: "APPROVED", comment: "معتمد للتنفيذ" });
   const boq = [["S-01", "هيكل الجناح والأرضيات", "STRUCTURE", "m2", 96, 450], ["L-01", "إضاءة خطية LED", "LIGHTING", "m", 60, 180], ["G-01", "جرافيك الواجهات", "GRAPHICS", "m2", 40, 120], ["F-01", "أثاث الضيافة", "FURNITURE", "set", 1, 18000], ["AV-01", "شاشة عرض 4×2 م", "AV", "unit", 1, 26000]] as const;
   for (const [code, description, category, unit, quantity, unitCost] of boq) await saveBoqItem(pm.ctx, { boothId: booth.id, code, description, category, unit, quantity, unitCost, committedCost: 0, actualCost: 0, status: "PLANNED" });
-  await setBoothStage(pm.ctx, { boothId: booth.id, stage: "FABRICATION" });
+  await setBoothStage(pm.ctx, { boothId: booth.id, stage: "FABRICATION", version: (await withTenant({ orgId: owner.orgId }, (tx) => tx.booth.findUniqueOrThrow({ where: { id: booth.id } }))).version });
   await saveSnag(pm.ctx, { boothId: booth.id, title: "اهتزاز في لوح الواجهة اليمنى", severity: "MEDIUM", location: "الواجهة الشرقية" });
   await recordInspection(pm.ctx, { boothId: booth.id, type: "STRUCTURAL", result: "CONDITIONAL", notes: "تثبيت إضافي مطلوب في الزاوية الشمالية" });
 
@@ -205,7 +206,7 @@ async function main() {
   const award = await awardQuote(pm.ctx, { quoteId: q1.id, budgetCategory: "PRODUCTION", justification: "مدة تنفيذ أقصر تناسب موعد المعرض" });
   await submitPurchaseOrder(pm.ctx, award.purchaseOrderId); // ≥ threshold → pending approval by a different finance approver
   await recordQuote(pm.ctx, { projectId: expo.id, vendorId: v3.id, amount: 24000, vatAmount: 3600, leadTimeDays: 7 });
-  for (const [category, planned] of [["PRODUCTION", 250000], ["AV", 45000], ["LOGISTICS", 30000], ["STAFFING", 40000], ["CONTINGENCY", 25000]] as const) await saveBudget(pm.ctx, { projectId: expo.id, category, planned });
+  for (const [category, planned] of [["PRODUCTION", 250000], ["AV", 45000], ["LOGISTICS", 30000], ["STAFFING", 40000], ["CONTINGENCY", 25000]] as const) await saveBudget(pm.ctx, { projectId: expo.id, category, planned, version: (await withTenant({ orgId: owner.orgId }, (tx) => tx.budget.findUnique({ where: { projectId_category: { projectId: expo.id, category } } })))?.version });
   const exp = await createExpense(pm.ctx, { projectId: expo.id, budgetCategory: "LOGISTICS", description: "نقل المواد إلى أرض المعرض", amount: 4800, vatAmount: 720, incurredAt: new Date(now - DAY) });
   await evidence(pm.ctx, expo.id, "EXPENSE", exp.id, "receipt.png");
   const expApproval = await requestExpenseApproval(pm.ctx, exp.id);
